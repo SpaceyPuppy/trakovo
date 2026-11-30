@@ -19,6 +19,10 @@ jobs:
       EXPECTED_PR_HEAD: '1e25cad34d2324a4c63e19d0ea591f6374520263'
       RELEASE_TAG: 'v1.21.0'
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'd10c186357d85408266679f78c6e5691814352ab'
+          persist-credentials: false
       - name: Tag the merged release and start the existing workflows
         shell: bash
         run: |
@@ -28,15 +32,16 @@ jobs:
           pr="$(gh api "$api/pulls/22")"
           merge_sha="$(jq -er --arg head "$EXPECTED_PR_HEAD" 'select(.merged and .head.sha == $head and .base.ref == "main") | .merge_commit_sha' <<< "$pr")"
           main_sha="$(gh api "$api/git/ref/heads/main" --jq '.object.sha')"
+          printf 'Verified pull request merge %s and main %s\n' "$merge_sha" "$main_sha"
           test "$merge_sha" = "$main_sha"
-          manifest="$(gh api -H 'Accept: application/vnd.github.raw+json' "$api/contents/package.json?ref=$merge_sha")"
-          jq -e --arg version "${RELEASE_TAG#v}" '.version == $version and .deployment.requires_full_install == true' <<< "$manifest" >/dev/null
-          gh api "$api/contents/RELEASE-NOTES-$RELEASE_TAG.md?ref=$merge_sha" --silent
-          existing="$(gh api "$api/git/ref/tags/$RELEASE_TAG" --jq '.object.sha' 2>/dev/null || true)"
-          if [ -z "$existing" ]; then
-            gh api --method POST "$api/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$merge_sha" --jq '.ref'
-          else
+          test "$(git rev-parse HEAD)" = "$merge_sha"
+          jq -e --arg version "${RELEASE_TAG#v}" '.version == $version and .deployment.requires_full_install == true' package.json >/dev/null
+          test -s "RELEASE-NOTES-$RELEASE_TAG.md"
+          echo 'Verified full-install settings and release notes.'
+          if existing="$(gh api "$api/git/ref/tags/$RELEASE_TAG" --jq '.object.sha' 2>/dev/null)"; then
             test "$existing" = "$merge_sha"
+          else
+            gh api --method POST "$api/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$merge_sha" --jq '.ref'
           fi
           gh workflow run release.yml --repo "$RELEASE_REPOSITORY" --ref "$RELEASE_TAG"
           gh workflow run container-image.yml --repo "$RELEASE_REPOSITORY" --ref "$RELEASE_TAG" -f tag="$RELEASE_TAG"
