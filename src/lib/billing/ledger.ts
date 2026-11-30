@@ -1,10 +1,11 @@
-import { withTransaction, newId, type DbTransaction } from '@/lib/db'
+import { queryOne, withTransaction, newId, type DbTransaction } from '@/lib/db'
 import {
   addBillingEvent,
   addDaysIso,
   assertPositiveMoney,
   createInvoice,
   databaseToday,
+  lineDescription,
   normaliseCurrency,
   optionalIsoDate,
   readMoney,
@@ -12,7 +13,9 @@ import {
   type CreatedInvoice,
   type InvoiceStatus,
 } from './core'
+import { CONFIRMATION_INVOICE_SETTING, confirmationInvoiceMode, isDirectHire, isInvoiceEmail, type ConfirmationInvoiceMode } from './confirmation-invoice-settings'
 import { BillingError } from './errors'
+import { captureIssuedInvoicePdf } from './invoice-documents'
 import { runIdempotently, type IdempotencyInput, type IdempotentResult } from './idempotency'
 import { VENDOR_BILLING_START_DATE, VENDOR_BILLING_START_DATE_LABEL } from './constants'
 
@@ -43,6 +46,110 @@ interface BookingInvoiceRow extends BillableBooking {
   billing_currency: string | null
   billing_terms_days: number | string | null
   billing_enabled: number | boolean | null
+}
+
+interface ConfirmationBooking extends BillableBooking {
+  status: string
+  is_enquiry: number | boolean
+  invoice_on_confirmation: number | boolean
+  confirmation_invoice_mode: ConfirmationInvoiceMode | null
+}
+
+const DIRECT_PAYMENT_TERMS = 14
+
+function directRecipient(booking: BillableBooking) {
+  return {
+    name: booking.contact_name?.trim() || booking.contact_email,
+    abn: '', email: booking.contact_email, phone: booking.contact_phone,
+    address: null, paymentTermsDays: DIRECT_PAYMENT_TERMS,
+  }
+}
+
+function lockConfirmationBooking(transaction: DbTransaction, bookingId: string) {
+  return transaction.queryOne<ConfirmationBooking>(
+    `SELECT b.*, (SELECT name FROM Vehicle WHERE id = b.vehicle_id) AS vehicle_name
+     FROM Booking b WHERE b.id = ? FOR UPDATE`, [bookingId]
+  )
+}
+
+export async function prepareConfirmationInvoice(bookingId: string, actor: string, reviewOnly = false) {
+  return withTransaction(async transaction => {
+    const booking = await lockConfirmationBooking(transaction, bookingId)
+    if (!booking || !isDirectHire(booking) || !booking.invoice_on_confirmation || booking.status !== 'confirmed') {
+      throw new BillingError('Confirm an opted-in direct hire before preparing its invoice', 409, 'confirmation_invoice_ineligible')
+    }
+    const existing = await transaction.queryOne<{ invoice_id: string }>(
+      'SELECT invoice_id FROM InvoiceLine WHERE booking_claim = ? LIMIT 1', [bookingId]
+    )
+    if (existing) return { invoiceId: existing.invoice_id, automatic: false }
+    if (readMoney(booking.total_cost) <= 0) throw new BillingError('Set a positive booking price before preparing the invoice', 409)
+    if (!isInvoiceEmail(booking.contact_email)) throw new BillingError('Update the customer email before preparing the invoice', 409)
+    const today = await databaseToday(transaction)
+    const start = optionalIsoDate(booking.start_date.slice(0, 10), 'Booking start date') ?? today
+    const normalDueDate = addDaysIso(today, DIRECT_PAYMENT_TERMS)
+    const dueDate = start < today ? today : start < normalDueDate ? start : normalDueDate
+    const invoice = await createInvoice(transaction, {
+      actor, invoiceType: 'direct', creationSource: 'booking_confirmation',
+      recipient: directRecipient(booking), bookings: [booking], dueDate,
+    })
+    const mode = reviewOnly ? 'review' : confirmationInvoiceMode(booking.confirmation_invoice_mode)
+    await transaction.execute(
+      'UPDATE Booking SET confirmation_invoice_mode = ?, confirmation_invoice_error = NULL WHERE id = ?', [mode, bookingId]
+    )
+    return { invoiceId: invoice.id, automatic: mode === 'automatic' }
+  })
+}
+
+export async function isConfirmationInvoiceDraft(invoiceId: string): Promise<boolean> {
+  const row = await queryOne<{ id: string }>(
+    `SELECT i.id FROM Invoice i
+     JOIN Booking b ON b.id = i.booking_id
+     JOIN InvoiceLine line ON line.invoice_id = i.id AND line.booking_claim = b.id
+     WHERE i.id = ? AND i.invoice_type = 'direct' AND i.status = 'draft'
+       AND b.status IN ('confirmed', 'completed') AND b.invoice_on_confirmation = 1
+       AND b.confirmation_invoice_mode IS NOT NULL AND b.is_enquiry = 0 AND b.vendor_id IS NULL
+       AND (b.service_type = 'vehicle' OR b.service_type IS NULL) LIMIT 1`, [invoiceId]
+  )
+  return Boolean(row)
+}
+
+export async function lockConfirmationInvoiceForSend(transaction: DbTransaction, invoiceId: string, automatic: boolean) {
+  const link = await transaction.queryOne<{ booking_id: string }>(
+    'SELECT booking_id FROM Invoice WHERE id = ? AND invoice_type = \'direct\'', [invoiceId]
+  )
+  const booking = link?.booking_id && await lockConfirmationBooking(transaction, link.booking_id)
+  if (!booking || !isDirectHire(booking) || !booking.invoice_on_confirmation || !booking.confirmation_invoice_mode
+      || (booking.status !== 'confirmed' && (automatic || booking.status !== 'completed'))) {
+    throw new BillingError('This booking no longer qualifies for confirmation invoicing', 409, 'confirmation_invoice_ineligible')
+  }
+  if (automatic) {
+    const setting = await transaction.queryOne<{ value: string }>('SELECT value FROM Setting WHERE `key` = ?', [CONFIRMATION_INVOICE_SETTING])
+    if (booking.confirmation_invoice_mode !== 'automatic' || confirmationInvoiceMode(setting?.value) !== 'automatic') {
+      throw new BillingError('Automatic sending is off. Review and send the invoice from Admin.', 409, 'confirmation_invoice_review')
+    }
+  }
+  const invoice = await lockInvoice(transaction, invoiceId)
+  const snapshot = await transaction.queryOne<{ description: string; recipient_email: string; recipient_name: string }>(
+    `SELECT l.description, i.recipient_email, i.recipient_name FROM InvoiceLine l JOIN Invoice i ON i.id = l.invoice_id
+     WHERE l.invoice_id = ? AND l.booking_claim = ?`, [invoiceId, booking.id]
+  )
+  const recipient = directRecipient(booking)
+  if (!snapshot || snapshot.description !== lineDescription(booking) || snapshot.recipient_email !== recipient.email
+      || snapshot.recipient_name !== recipient.name || readMoney(invoice.total_amount) !== readMoney(booking.total_cost)
+      || normaliseCurrency(invoice.currency) !== normaliseCurrency(booking.currency)) {
+    throw new BillingError('The booking changed after this invoice was prepared. Review the linked invoice before sending.', 409, 'confirmation_invoice_changed')
+  }
+  return invoice
+}
+
+export async function issueConfirmationDraft(invoiceId: string, actor: string, automatic: boolean): Promise<void> {
+  await withTransaction(async transaction => {
+    const invoice = await lockConfirmationInvoiceForSend(transaction, invoiceId, automatic)
+    if (automatic && invoice.status !== 'draft') {
+      throw new BillingError('This invoice has already been handled. Review its send history.', 409, 'confirmation_invoice_review')
+    }
+    await issueLockedInvoice(transaction, invoice, actor)
+  })
 }
 
 export interface PaymentResult {
@@ -124,6 +231,7 @@ async function issueLockedInvoice(
      WHERE id = ?`,
     [issueDate, dueDate, invoice.id]
   )
+  await captureIssuedInvoicePdf(transaction, invoice.id)
   invoice.status = 'issued'
   invoice.due_date = dueDate
   await addBillingEvent(transaction, {
@@ -241,14 +349,7 @@ export async function createBookingInvoice(input: {
                 ? Math.max(0, Math.min(365, terms))
                 : 14,
             }
-          : {
-              name: booking.contact_name?.trim() || booking.contact_email,
-              abn: '',
-              email: booking.contact_email,
-              phone: booking.contact_phone,
-              address: null,
-              paymentTermsDays: 14,
-            },
+          : directRecipient(booking),
         bookings: [booking],
         dueDate,
         notes,
@@ -341,6 +442,11 @@ export async function voidInvoice(input: {
     if (!['draft', 'issued'].includes(invoice.status)) {
       throw new BillingError('Invoice cannot be voided from its current status', 409)
     }
+    const pendingDelivery = await transaction.queryOne<{ id: string }>(
+      `SELECT id FROM InvoiceDelivery WHERE invoice_id = ? AND status = 'sending'
+       AND created_at >= DATE_SUB(NOW(3), INTERVAL 2 MINUTE) LIMIT 1`, [invoice.id]
+    )
+    if (pendingDelivery) throw new BillingError('Wait for the current invoice email attempt to finish before voiding it', 409)
     const reason = input.reason === undefined || input.reason === null
       ? ''
       : cleanText(input.reason, 1000)

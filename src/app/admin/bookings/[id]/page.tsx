@@ -11,6 +11,8 @@ import BookingDeleteButton from './BookingDeleteButton'
 import DriverAssigner from './DriverAssigner'
 import EnquiryManager from './EnquiryManager'
 import BookingInvoiceSection from './BookingInvoiceSection'
+import EditBookingDetails from './EditBookingDetails'
+import { isDirectHire } from '@/lib/billing/confirmation-invoice-settings'
 import type { Metadata } from 'next'
 
 export const revalidate = 0
@@ -21,6 +23,8 @@ interface BookingDetailRow {
   id: string; public_id: string; status: string; hire_type: string; service_type: string | null;
   is_enquiry: number; enquiry_status: string | null; start_date: string; end_date: string; total_days: number;
   daily_rate: number; total_cost: number; contact_name: string | null;
+  vehicle_id: string | null; revision: string; currency: string; trip_details: string | null;
+  invoice_on_confirmation: number | boolean; confirmation_invoice_error: string | null;
   contact_email: string; contact_phone: string; driver_name: string | null;
   driver_dob: string | null; driver_licence_number: string | null;
   driver_licence_expiry: string | null; licence_verification_deferred: number;
@@ -50,6 +54,12 @@ const getBooking = cache((id: string) => queryOne<BookingDetailRow>(
      b.status,
      b.hire_type,
      b.service_type,
+     b.vehicle_id,
+     b.currency,
+     b.trip_details,
+     b.invoice_on_confirmation,
+     b.confirmation_invoice_error,
+     DATE_FORMAT(b.updated_at, '%Y-%m-%d %H:%i:%s.%f') AS revision,
      b.is_enquiry,
      b.enquiry_status,
      b.start_date,
@@ -154,10 +164,20 @@ export default async function BookingDetailPage(props: Props) {
   const booking = await getBooking(params.id)
   if (!booking) notFound()
 
-  const [driversResult, auxiliaryResult] = await Promise.allSettled([
+  const [driversResult, auxiliaryResult, vehiclesResult] = await Promise.allSettled([
     getActiveDrivers(),
     getBookingAuxiliaryData(params.id),
+    !booking.service_type || booking.service_type === 'vehicle'
+      ? query<{ id: string; name: string }>(
+        `SELECT id, name FROM Vehicle WHERE id = ? OR (is_available = 1 AND (? <> 'dry-hire' OR hire_modes = 'both')) ORDER BY name`,
+        [booking.vehicle_id, booking.hire_type]
+      )
+      : Promise.resolve([]),
   ])
+  const vehicles = vehiclesResult.status === 'fulfilled' ? vehiclesResult.value : []
+  if (vehiclesResult.status === 'rejected') {
+    console.error('[admin-booking-detail] Vehicle choices unavailable', vehiclesResult.reason)
+  }
   const activeDrivers = driversResult.status === 'fulfilled' ? driversResult.value : []
   if (driversResult.status === 'rejected') {
     console.error('[admin-booking-detail] Driver choices unavailable', driversResult.reason)
@@ -201,7 +221,7 @@ export default async function BookingDetailPage(props: Props) {
   const licDocUrl = booking.licence_document_path ? `/api/uploads/${booking.licence_document_path}` : null
 
   return (
-    <div className="px-10 py-10 max-w-[860px]">
+    <div className="max-w-[860px] px-5 py-8 md:px-10 md:py-10">
       {/* Back */}
       <Link href="/admin/bookings" className="inline-flex items-center gap-1.5 text-[13px] text-ink-3 hover:text-ink transition-colors mb-7">
         ← Back to Bookings
@@ -230,6 +250,7 @@ export default async function BookingDetailPage(props: Props) {
       </div>
 
       <div className="space-y-5">
+        <EditBookingDetails booking={booking} vehicles={vehicles} vehicleChoicesAvailable={vehiclesResult.status === 'fulfilled'} hasInvoice={Boolean(invoice)} canChooseConfirmationInvoice={isDirectHire(booking)} />
         {/* Enquiry management */}
         {isEnquiry && (
           <EnquiryManager
@@ -321,6 +342,7 @@ export default async function BookingDetailPage(props: Props) {
 
         {/* Pricing editor + customer email */}
         <BookingDetailEditor
+          key={`${booking.daily_rate}-${booking.total_cost}`}
           bookingId={booking.id}
           publicId={booking.public_id}
           vehicleName={booking.vehicle_name ?? '—'}
@@ -338,6 +360,8 @@ export default async function BookingDetailPage(props: Props) {
           bookingStartDate={booking.start_date}
           vendorId={booking.vendor_id}
           invoice={invoice}
+          invoiceRequested={Boolean(booking.invoice_on_confirmation)}
+          confirmationError={booking.confirmation_invoice_error}
         />
 
         {/* Internal notes */}

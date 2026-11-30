@@ -1,7 +1,8 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { after, NextRequest, NextResponse } from 'next/server'
 import { getAdminSession } from '@/lib/auth'
 import { BookingValidationError } from '@/lib/booking-availability'
 import { BillingError, getIdempotencyKey, hashRequestPayload } from '@/lib/billing'
+import { stageConfirmationInvoice } from '@/lib/billing/confirmation-invoicing'
 import {
   AdminBookingMutationError,
   createAdminBooking,
@@ -27,7 +28,11 @@ export async function POST(req: NextRequest) {
       key: idempotencyKey!,
       requestHash,
     })
-    if (!result.replayed) void runBookingMutationSideEffects(result.value.sideEffects)
+    if (!result.replayed) {
+      const effects = result.value.sideEffects
+      after(() => runBookingMutationSideEffects(effects))
+      if (effects.prepareInvoice) await stageConfirmationInvoice(effects.bookingId, session.username)
+    }
     return NextResponse.json(
       { ok: true, id: result.value.id, public_id: result.value.public_id },
       {

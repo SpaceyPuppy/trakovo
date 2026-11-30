@@ -27,12 +27,9 @@ file limited to actionable work; do not use it as a deployment checklist.
 
 ## Medium priority
 
-- [ ] **PDF invoice / quote generation**
-  Generate a downloadable PDF per booking — invoice or quote format.
-  Uses fillable `{{tag}}` fields consistent with the existing email template system.
-  Editable template (header, footer, payment terms, logo).
-  Admin can download from booking detail page; optionally email to customer.
-  Consider: `@react-pdf/renderer` or `pdfkit` (pure JS, no binary deps — important for cPanel).
+- [ ] **PDF quote generation**
+  Generate a downloadable quote PDF per booking, with a configurable layout and optional customer email.
+  Invoice PDFs and emailing are implemented in the pending release work.
 
 ---
 

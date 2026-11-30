@@ -200,7 +200,7 @@ export async function addBillingEvent(
   )
 }
 
-function lineDescription(booking: BillableBooking): string {
+export function lineDescription(booking: BillableBooking): string {
   const service = booking.vehicle_name || (booking.service_type === 'taxi' ? 'Taxi service' : 'Vehicle hire')
   return `${service} - booking ${booking.public_id} - ${booking.start_date} to ${booking.end_date}`
 }
@@ -210,7 +210,7 @@ export async function createInvoice(
   input: {
     actor: string
     invoiceType: 'direct' | 'vendor'
-    creationSource: 'direct_booking' | 'vendor_bill_run' | 'vendor_single_booking'
+    creationSource: 'direct_booking' | 'booking_confirmation' | 'vendor_bill_run' | 'vendor_single_booking'
     recipient: RecipientSnapshot
     bookings: BillableBooking[]
     vendorId?: string | null

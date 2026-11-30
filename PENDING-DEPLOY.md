@@ -1,6 +1,16 @@
 # Pending Production Deployment
 
-## Current pending version: v1.20.2
+## Current pending version: v1.21.0
+
+## v1.21.0 — unreleased
+
+- Admin booking details can be edited in place. Vehicle and date changes use the existing availability checks, preserve the booking reference and record an internal note.
+- Admin can open and email issued invoice PDFs through Microsoft 365. Settings → Templates includes the invoice PDF and email editors. Existing billing payment instructions are used until the invoice template is saved.
+- Direct hire customers can request an invoice on the website or mobile web app. Admins can set the same preference in Quick Add and Edit booking. The synced Microsoft calendar entry shows when an invoice was requested.
+- Settings → Booking App → Direct booking invoices defaults to **Review before sending**. Confirming an opted-in booking creates a draft for **Review & send**. **Automatically send** issues and emails invoices for newly confirmed, opted-in bookings. Drafts awaiting review remain for staff. The default due date for new confirmation drafts is the earlier of the hire start and the standard 14-day term, with a minimum of the generation date.
+- Back up the database and apply `database/migrations/0006-invoice-documents-and-delivery.sql` and `database/migrations/0007-confirmation-invoice.sql` before installing. Verify `Invoice.pdf_document`, `InvoiceDelivery` and the three booking confirmation invoice columns. For an interrupted migration, apply only missing definitions. `prisma/init.sql` covers fresh installs.
+- Keep Review before sending selected while you test an opted-in booking with an internal email address. Confirm it, verify the draft PDF and payment instructions, use **Issue & send**, then check the attached PDF, Microsoft Sent Items and the invoice's send history. Verify the invoice preference on the Outlook calendar entry. Test a new internal booking in automatic mode when ready.
+- Confirm the installed `sharp` runtime can render PDF text and the site logo. The release uses the existing dependencies and startup files and targets OTA for compatible installations. The owner installs the release.
 
 ## v1.20.2 — released 27 October 2026 (owner installation pending)
 

@@ -37,10 +37,12 @@ export const PATCH = withAdminApi(async request => {
     ['billing_email', optionalString(body.billing_email, 'billing_email', 191)],
     ['billing_phone', optionalString(body.billing_phone, 'billing_phone', 50)],
     ['billing_address', optionalString(body.billing_address, 'billing_address', 2000)],
-    ['billing_invoice_footer', optionalString(body.billing_invoice_footer, 'billing_invoice_footer', 5000)],
     ['billing_tax_mode', taxMode],
     ['billing_tax_rate_bps', String(taxRateBps)],
   ]
+  if (body.billing_invoice_footer !== undefined) {
+    entries.push(['billing_invoice_footer', optionalString(body.billing_invoice_footer, 'billing_invoice_footer', 5000)])
+  }
   await upsertSettings(entries)
   return NextResponse.json({ ok: true, settings: Object.fromEntries(entries) })
 })

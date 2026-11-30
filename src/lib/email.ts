@@ -7,23 +7,37 @@ import { getMicrosoftAccessToken, microsoftGraphRequest } from './microsoft-toke
 
 // ─── Microsoft Graph API helpers ─────────────────────────────────────────────
 
-async function sendViaGraph(token: string, to: string, subject: string, html: string, replyTo?: string): Promise<void> {
+export class MicrosoftMailRejection extends Error {
+  constructor(readonly status: number) {
+    super(`Microsoft mail request failed (HTTP ${status}). Check the Microsoft connection and Mail.Send consent in Admin settings.`)
+  }
+}
+
+async function sendViaGraph(token: string, to: string, subject: string, content: string, replyTo?: string, attachment?: { name: string; pdf: Buffer }): Promise<void> {
   const res = await microsoftGraphRequest('https://graph.microsoft.com/v1.0/me/sendMail', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       message: {
         subject,
-        body: { contentType: 'HTML', content: html },
+        body: { contentType: attachment ? 'Text' : 'HTML', content },
         toRecipients: [{ emailAddress: { address: to } }],
         ...(replyTo ? { replyTo: [{ emailAddress: { address: replyTo } }] } : {}),
+        ...(attachment ? { attachments: [{
+          '@odata.type': '#microsoft.graph.fileAttachment', name: attachment.name,
+          contentType: 'application/pdf', contentBytes: attachment.pdf.toString('base64'),
+        }] } : {}),
       },
       saveToSentItems: true,
     }),
   }, token)
   if (!res.ok) {
-    throw new Error(`Microsoft mail request failed (HTTP ${res.status}). Check the Microsoft connection and Mail.Send consent in Admin settings.`)
+    throw new MicrosoftMailRejection(res.status)
   }
+}
+
+export async function sendMicrosoftInvoice(token: string, to: string, subject: string, message: string, attachment: { name: string; pdf: Buffer }): Promise<void> {
+  await sendViaGraph(token, to, subject, message, undefined, attachment)
 }
 
 // ─── Send helper ─────────────────────────────────────────────────────────────

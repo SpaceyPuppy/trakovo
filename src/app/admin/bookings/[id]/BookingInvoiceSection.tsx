@@ -13,6 +13,8 @@ interface Props {
   bookingStatus: string
   bookingStartDate: string
   vendorId: string | null
+  invoiceRequested: boolean
+  confirmationError: string | null
   invoice: {
     id: string
     public_id: string
@@ -41,11 +43,13 @@ export default function BookingInvoiceSection({
   bookingStartDate,
   vendorId,
   invoice,
+  invoiceRequested,
+  confirmationError,
 }: Props) {
   const router = useRouter()
   const createKey = useRef<string | null>(null)
   const paymentKey = useRef<string | null>(null)
-  const [working, setWorking] = useState<'create' | 'pay' | null>(null)
+  const [working, setWorking] = useState<'create' | 'pay' | 'prepare' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   async function createInvoice(): Promise<string> {
@@ -92,6 +96,20 @@ export default function BookingInvoiceSection({
     }
   }
 
+  async function handlePrepare() {
+    setWorking('prepare')
+    setError(null)
+    try {
+      const response = await fetch(`/api/admin/bookings/${bookingId}/confirmation-invoice`, { method: 'POST' })
+      const body = await responseBody(response)
+      if (!response.ok || typeof body.invoiceId !== 'string') throw new Error(String(body.error ?? 'Could not prepare the invoice'))
+      router.push(`/admin/invoices/${body.invoiceId}`)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not prepare the invoice')
+      setWorking(null)
+    }
+  }
+
   async function handleMarkPaid() {
     if (!window.confirm('Record the full outstanding amount as paid?')) return
     setWorking('pay')
@@ -116,6 +134,10 @@ export default function BookingInvoiceSection({
   return (
     <div className="bg-white border border-border rounded-xl p-6 mt-6">
       <h2 className="font-display font-bold text-[16px] mb-4">Billing</h2>
+      {invoiceRequested && <p className="mb-3 text-sm font-medium text-ink">Invoice requested on confirmation</p>}
+      {invoiceRequested && confirmationError && bookingStatus === 'confirmed' && (
+        <p role="status" className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">{confirmationError}</p>
+      )}
       {invoice ? (
         <div>
           <div className="flex items-center gap-4 flex-wrap">
@@ -174,11 +196,11 @@ export default function BookingInvoiceSection({
           {bookingCanBeInvoiced && <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={handleCreate}
+              onClick={invoiceRequested && bookingStatus === 'confirmed' ? handlePrepare : handleCreate}
               disabled={working !== null}
               className="border border-border text-ink-2 font-semibold text-[13px] px-4 py-2 rounded-[6px] hover:border-ink-3 disabled:opacity-60"
             >
-              {working === 'create' ? 'Creating…' : 'Create draft invoice'}
+              {working === 'create' || working === 'prepare' ? 'Preparing…' : invoiceRequested && bookingStatus === 'confirmed' ? 'Prepare invoice for review' : 'Create draft invoice'}
             </button>
             <button
               type="button"

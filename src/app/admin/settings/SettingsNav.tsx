@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 
 const nav = [
   { href: '/admin/settings', label: 'General' },
-  { href: '/admin/settings/templates', label: 'Email Templates' },
+  { href: '/admin/settings/templates', label: 'Templates' },
   { href: '/admin/settings/connections', label: 'Connections' },
   { href: '/admin/settings/booking-app', label: 'Booking App' },
   { href: '/admin/settings/dispatch', label: 'Dispatch' },

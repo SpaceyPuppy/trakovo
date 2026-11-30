@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getAdminSession } from '@/lib/auth'
 import { getSettings, upsertSettings } from '@/lib/settings'
 import { resolveTaxiBookingConfig, taxiPhoneHref, TAXI_BOOKING_SETTING_KEYS } from '@/lib/taxi-booking-config'
+import { CONFIRMATION_INVOICE_SETTING } from '@/lib/billing/confirmation-invoice-settings'
 
 export async function GET() {
   const session = await getAdminSession()
@@ -26,6 +27,9 @@ export async function PUT(req: NextRequest) {
     }
 
     const patch = body as Record<string, string>
+    if (CONFIRMATION_INVOICE_SETTING in patch && !['review', 'automatic'].includes(patch[CONFIRMATION_INVOICE_SETTING])) {
+      return NextResponse.json({ error: 'Choose review before sending or automatically send' }, { status: 400 })
+    }
     if ('taxi_online_booking_enabled' in patch && !['0', '1'].includes(patch.taxi_online_booking_enabled)) {
       return NextResponse.json({ error: 'Taxi online booking must be enabled or disabled' }, { status: 400 })
     }

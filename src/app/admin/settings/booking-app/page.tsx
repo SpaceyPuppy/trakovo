@@ -5,14 +5,18 @@ import QRDownloadJpg from './QRDownloadJpg'
 import type { Metadata } from 'next'
 import { getTaxiBookingConfig } from '@/lib/taxi-booking'
 import TaxiBookingSettings from './TaxiBookingSettings'
+import ConfirmationInvoiceSettings from './ConfirmationInvoiceSettings'
+import { CONFIRMATION_INVOICE_SETTING, confirmationInvoiceMode } from '@/lib/billing/confirmation-invoice-settings'
+import { getSetting } from '@/lib/settings'
 
 export const metadata: Metadata = { title: 'Booking App' }
 export const revalidate = 0
 
 export default async function BookingAppPage() {
-  const [siteUrlRow, agreementRow] = await Promise.all([
+  const [siteUrlRow, agreementRow, invoiceMode] = await Promise.all([
     queryOne<{ value: string }>("SELECT value FROM Setting WHERE `key` = 'site_url' LIMIT 1"),
     queryOne<{ value: string }>("SELECT value FROM Setting WHERE `key` = 'hire_agreement' LIMIT 1"),
+    getSetting(CONFIRMATION_INVOICE_SETTING),
   ])
   const siteUrl = (siteUrlRow?.value || process.env.NEXT_PUBLIC_SITE_URL || '').replace(/\/$/, '')
   const bookingUrl = `${siteUrl}/book`
@@ -21,6 +25,10 @@ export default async function BookingAppPage() {
 
   return (
     <div className="max-w-[640px] space-y-6">
+      <section className="overflow-hidden rounded-xl border border-border bg-white">
+        <h3 className="border-b border-border bg-bg px-6 py-4 font-display text-sm font-bold">Direct booking invoices</h3>
+        <div className="px-6 py-5"><ConfirmationInvoiceSettings initial={confirmationInvoiceMode(invoiceMode)} /></div>
+      </section>
       <div className="bg-white border border-border rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-border bg-bg">
           <h3 className="font-display font-bold text-[14px]">Taxi Bookings</h3>
