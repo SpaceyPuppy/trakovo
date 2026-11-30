@@ -104,6 +104,7 @@ function StandardBookingPanel({ vehicle, availability, vehicleBasePath = '/vehic
   const [alternatives, setAlternatives] = useState<AlternativeVehicle[]>([])
   const [loadingAlts, setLoadingAlts] = useState(false)
   const [isEnquiry, setIsEnquiry] = useState(false)
+  const [invoiceRequested, setInvoiceRequested] = useState(false)
 
   const isDual = vehicle.meta.hire_modes === 'both'
   const requiredLicenceClass = vehicle.meta.licence_category?.trim().toUpperCase() ?? ''
@@ -208,7 +209,7 @@ function StandardBookingPanel({ vehicle, availability, vehicleBasePath = '/vehic
       const response = await fetch('/api/booking', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, invoice_on_confirmation: !isEnquiry && invoiceRequested }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error ?? 'Booking failed')
@@ -601,6 +602,11 @@ function StandardBookingPanel({ vehicle, availability, vehicleBasePath = '/vehic
 
           {/* Error */}
           {error && <p className="text-[13px] text-red-600 bg-red-50 border border-red-200 rounded-[6px] px-3 py-2">{error}</p>}
+
+          {!isEnquiry && <label className="flex items-start gap-2 text-[13px] text-ink">
+            <input className="mt-0.5 shrink-0" type="checkbox" checked={invoiceRequested} onChange={event => setInvoiceRequested(event.target.checked)} />
+            Email me an invoice when my booking is confirmed
+          </label>}
 
           {/* Submit */}
           <button

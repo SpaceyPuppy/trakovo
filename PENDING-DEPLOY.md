@@ -1,6 +1,18 @@
 # Pending Production Deployment
 
-## Current pending version: v1.20.2
+## Current pending version: v1.21.0
+
+## v1.21.0 — unreleased
+
+- Admin booking details can be edited in place. Vehicle and date changes use the existing availability checks, preserve the booking reference and record an internal note.
+- Admin can open and email issued invoice PDFs through Microsoft 365. Settings → Templates includes the invoice PDF and email editors. Existing billing payment instructions are used until the invoice template is saved.
+- Direct hire customers can request an invoice on the website or mobile web app. Admins can set the same preference in Quick Add and Edit booking. The synced Microsoft calendar entry shows when an invoice was requested.
+- Settings → Booking App → Direct booking invoices defaults to **Review before sending**. Confirming an opted-in booking creates a draft for **Review & send**. **Automatically send** issues and emails invoices for newly confirmed, opted-in bookings. Drafts awaiting review remain for staff. The default due date for new confirmation drafts is the earlier of the hire start and the standard 14-day term, with a minimum of the generation date.
+- Back up the database and apply `database/migrations/0006-invoice-documents-and-delivery.sql` and `database/migrations/0007-confirmation-invoice.sql` before installing. Verify `Invoice.pdf_document`, `InvoiceDelivery` and the three booking confirmation invoice columns. For an interrupted migration, apply only missing definitions. `prisma/init.sql` covers fresh installs.
+- Keep Review before sending selected while you test an opted-in booking with an internal email address. Confirm it, verify the draft PDF and payment instructions, use **Issue & send**, then check the attached PDF, Microsoft Sent Items and the invoice's send history. Verify the invoice preference on the Outlook calendar entry. Test a new internal booking in automatic mode when ready.
+- **Full cPanel install required.** Next.js is updated to 16.4.5 for the November security fixes, and the development lockfile resolves a patched `minimatch` through `typescript-eslint`. The existing Node.js requirement remains `>=24.22.1 <25`. The owner performs the production installation.
+- During the maintenance window, retain a backup of the current application files and manifests, preserve the cPanel environment and external uploads, and apply the SQL prerequisites above. Replace the application with the full cPanel ZIP, run **Run NPM Install** in cPanel and restart Passenger. Verify the active Node.js and Next.js versions, booking access and Microsoft 365 integration. If the application needs to be rolled back, restore the previous matching build and manifests, reinstall their dependencies and restart Passenger. The additive invoice schema can stay in place.
+- Confirm the installed `sharp` runtime can render PDF text and the site logo.
 
 ## v1.20.2 — released 27 October 2026 (owner installation pending)
 

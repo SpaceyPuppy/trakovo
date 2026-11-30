@@ -32,6 +32,7 @@ export async function syncBookingToCalendar(bookingId: string): Promise<void> {
     contact_name: string | null; driver_name: string | null; contact_email: string;
     contact_phone: string; start_date: string; end_date: string; total_days: number;
     total_cost: number; ms_event_id: string | null;
+    invoice_on_confirmation: number | boolean;
     vehicle_name: string | null;
   }>(
     'SELECT b.*, v.name as vehicle_name FROM Booking b LEFT JOIN Vehicle v ON b.vehicle_id = v.id WHERE b.id = ? LIMIT 1',
@@ -56,6 +57,7 @@ export async function syncBookingToCalendar(bookingId: string): Promise<void> {
     `Phone: ${booking.contact_phone}`,
     `Duration: ${booking.total_days} day${booking.total_days !== 1 ? 's' : ''}`,
     `Total: $${(booking.total_cost / 100).toFixed(0)} AUD`,
+    ...(booking.invoice_on_confirmation ? ['Invoice requested on confirmation: Yes'] : []),
     ``,
     `${siteUrl}/admin/bookings/${booking.id}`,
   ].join('\n')

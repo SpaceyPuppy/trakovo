@@ -85,6 +85,9 @@ CREATE TABLE `Booking` (
     `id_document_path` VARCHAR(191) NULL,
     `licence_document_path` VARCHAR(191) NULL,
     `trip_details` TEXT NULL,
+    `invoice_on_confirmation` BOOLEAN NOT NULL DEFAULT false,
+    `confirmation_invoice_mode` VARCHAR(12) NULL,
+    `confirmation_invoice_error` VARCHAR(500) NULL,
     `is_enquiry` BOOLEAN NOT NULL DEFAULT false,
     `enquiry_status` VARCHAR(20) NULL DEFAULT 'new',
     `ms_event_id` VARCHAR(191) NULL,
@@ -452,6 +455,7 @@ CREATE TABLE IF NOT EXISTS `Invoice` (
   `amount_paid`           BIGINT NOT NULL DEFAULT 0,
   `balance_due`           BIGINT NOT NULL DEFAULT 0,
   `notes`                 TEXT NULL,
+  `pdf_document`          LONGBLOB NULL,
   `issued_at`             DATETIME NULL,
   `paid_at`               DATETIME NULL,
   `voided_at`             DATETIME NULL,
@@ -464,6 +468,19 @@ CREATE TABLE IF NOT EXISTS `Invoice` (
   INDEX `Invoice_booking_idx` (`booking_id`),
   INDEX `Invoice_vendor_status_idx` (`vendor_id`(36), `status`),
   INDEX `Invoice_status_due_idx` (`status`, `due_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `InvoiceDelivery` (
+  `id` VARCHAR(36) NOT NULL,
+  `invoice_id` VARCHAR(191) NOT NULL,
+  `recipient` VARCHAR(254) NOT NULL,
+  `actor` VARCHAR(191) NOT NULL,
+  `status` VARCHAR(12) NOT NULL,
+  `detail` VARCHAR(500) NULL,
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `InvoiceDelivery_invoice_created_idx` (`invoice_id`, `created_at`),
+  CONSTRAINT `InvoiceDelivery_invoice_fkey` FOREIGN KEY (`invoice_id`) REFERENCES `Invoice` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `InvoiceLine` (

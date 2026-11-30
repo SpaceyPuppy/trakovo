@@ -8,6 +8,8 @@ import {
 import { generatePublicId, newId, queryOne, withTransaction } from './db'
 import { sendBookingConfirmed } from './email-sequences'
 import { getDailyRate } from './utils'
+import { readTripDetails, tripLegFields } from './booking-trip-details'
+import { CONFIRMATION_INVOICE_SETTING, confirmationInvoiceMode, isDirectHire, type ConfirmationInvoiceMode } from './billing/confirmation-invoice-settings'
 import {
   runIdempotently,
   type IdempotencyInput,
@@ -43,6 +45,7 @@ export interface BookingMutationSideEffects {
   bookingId: string
   calendar: 'none' | 'sync' | 'delete'
   sendConfirmation: boolean
+  prepareInvoice?: boolean
 }
 
 interface BookingMutationRow {
@@ -51,6 +54,9 @@ interface BookingMutationRow {
   vehicle_id: string | null
   hire_type: string
   service_type: string
+  vendor_id: string | null
+  invoice_on_confirmation: number | boolean
+  confirmation_invoice_mode: ConfirmationInvoiceMode | null
   status: string
   start_date: string
   end_date: string
@@ -274,6 +280,161 @@ function activeStatus(status: BookingStatus): boolean {
   return status === 'pending' || status === 'confirmed'
 }
 
+function editTripDetails(current: string | null, input: unknown, serviceType: string): string | null {
+  const change = asObject(input)
+  const { data, legacyLegs, structured } = readTripDetails(current)
+  let result: string | null
+  if (change.notes !== undefined && !structured) {
+    result = optionalText(change.notes, 'Trip notes', MAX_TEXT_LENGTH)
+  } else if (serviceType === 'taxi') {
+    for (const [address, coordinates] of [['pickup', 'pickup_coords'], ['destination', 'dest_coords']]) {
+      if (change[address] === undefined) continue
+      const next = optionalText(change[address], address, 500) ?? ''
+      if (next !== data[address]) delete data[coordinates]
+      data[address] = next
+    }
+    result = JSON.stringify(data)
+  } else {
+    if (!Array.isArray(change.legs) || change.legs.length > 100) {
+      throw new AdminBookingMutationError('Provide up to 100 trip legs', 400)
+    }
+    const legs = change.legs.map(value => {
+      const leg = asObject(value)
+      const fields = Object.fromEntries(tripLegFields.map(field => [field, optionalText(leg[field], field, 500) ?? '']))
+      if (fields.date) validateBookingDateRange(fields.date, fields.date)
+      for (const time of [fields.pickupTime, fields.dropoffTime]) {
+        if (time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+          throw new AdminBookingMutationError('Trip times must use HH:MM format', 400)
+        }
+      }
+      return fields
+    })
+    const purpose = optionalText(change.tripPurpose, 'Trip purpose', 1000) ?? ''
+    const passengers = optionalText(change.passengerCount, 'Passenger count', 20) ?? ''
+    if (passengers && !/^\d+$/.test(passengers)) {
+      throw new AdminBookingMutationError('Passenger count must be a whole number', 400)
+    }
+    result = JSON.stringify(legacyLegs && !purpose && !passengers ? legs : { ...data, legs, tripPurpose: purpose, passengerCount: passengers })
+  }
+  if (result && Buffer.byteLength(result) > 65_535) {
+    throw new AdminBookingMutationError('Trip details are too long', 400)
+  }
+  return result
+}
+
+export async function editAdminBookingDetails(bookingId: string, input: unknown, actor: string) {
+  const body = asObject(input)
+  const readBooking = `SELECT id, vehicle_id, hire_type, service_type, start_date, end_date, status,
+    contact_name, contact_email, contact_phone, driver_name, driver_id, trip_details, is_enquiry,
+    vendor_id, invoice_on_confirmation, confirmation_invoice_mode, confirmation_invoice_error,
+    total_days, daily_rate, total_cost, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s.%f') AS revision
+    FROM Booking WHERE id = ?`
+  type Row = BookingAvailabilitySnapshot & {
+    service_type: string; status: BookingStatus; revision: string; is_enquiry: number;
+    contact_name: string | null; contact_email: string; contact_phone: string;
+    driver_name: string | null; driver_id: string | null; trip_details: string | null;
+    total_days: number; daily_rate: number; total_cost: number;
+    vendor_id: string | null; invoice_on_confirmation: number | boolean;
+    confirmation_invoice_mode: ConfirmationInvoiceMode | null; confirmation_invoice_error: string | null;
+  }
+  const snapshot = await queryOne<Row>(readBooking, [bookingId])
+  if (!snapshot) throw new AdminBookingMutationError('Booking not found', 404)
+  const assertRevision = (row: Row) => {
+    if (row.revision !== body.revision || row.status !== snapshot.status || row.driver_id !== snapshot.driver_id) {
+      throw new AdminBookingMutationError('This booking changed. Reload it before saving.', 409)
+    }
+  }
+  assertRevision(snapshot)
+
+  const vehicleId = body.vehicle_id === undefined ? snapshot.vehicle_id : optionalId(body.vehicle_id, 'Vehicle')
+  if (body.vehicle_id !== undefined && snapshot.service_type !== 'vehicle' && snapshot.service_type !== null) {
+    throw new AdminBookingMutationError('Only vehicle hire bookings can change vehicles', 400)
+  }
+  const datesChanged = body.start_date !== undefined || body.end_date !== undefined
+  const scheduleChanged = datesChanged || vehicleId !== snapshot.vehicle_id
+  const dateRange = scheduleChanged ? validateBookingDateRange(
+    body.start_date === undefined ? snapshot.start_date.slice(0, 10) : body.start_date,
+    body.end_date === undefined ? snapshot.end_date.slice(0, 10) : body.end_date
+  ) : null
+
+  return withTransaction(async transaction => {
+    if (vehicleId && dateRange) {
+      await lockAndValidateBookingVehicle(transaction, {
+        channel: 'admin', vehicleId, hireType: normaliseHireType(snapshot.hire_type, 'vehicle'),
+        startDate: dateRange.startDate, endDate: dateRange.endDate,
+        isEnquiry: Boolean(snapshot.is_enquiry), checkConflicts: !snapshot.is_enquiry && activeStatus(snapshot.status),
+        excludeBookingId: bookingId,
+      })
+    }
+    const booking = await transaction.queryOne<Row>(`${readBooking} FOR UPDATE`, [bookingId])
+    if (!booking) throw new AdminBookingMutationError('Booking not found', 404)
+    assertRevision(booking)
+    const changes: Record<string, unknown> = {}
+    if (body.invoice_on_confirmation !== undefined) {
+      if (typeof body.invoice_on_confirmation !== 'boolean' || !isDirectHire(booking)) {
+        throw new AdminBookingMutationError('The invoice preference is available for direct hire bookings', 400)
+      }
+      if (Boolean(booking.invoice_on_confirmation) !== body.invoice_on_confirmation) {
+        changes.invoice_on_confirmation = Number(body.invoice_on_confirmation)
+        changes.confirmation_invoice_error = null
+        // An opt-in added after confirmation is handled by staff review.
+        changes.confirmation_invoice_mode = body.invoice_on_confirmation && booking.status === 'confirmed' ? 'review' : null
+      }
+    }
+    if (vehicleId !== booking.vehicle_id) changes.vehicle_id = vehicleId
+    if (datesChanged && dateRange) {
+      changes.start_date = body.start_date === undefined ? booking.start_date : dateRange.startDate
+      changes.end_date = body.end_date === undefined ? booking.end_date : dateRange.endDate
+      changes.total_days = dateRange.totalDays
+    }
+    for (const field of ['contact_name', 'driver_name'] as const) {
+      if (body[field] !== undefined) changes[field] = optionalText(body[field], field, MAX_VARCHAR_LENGTH)
+    }
+    for (const field of ['contact_email', 'contact_phone'] as const) {
+      if (body[field] === undefined) continue
+      changes[field] = field === 'contact_email' && booking.service_type === 'taxi' && body[field] === ''
+        ? '' : requiredContact(body[field], field)
+    }
+    if (body.trip_details !== undefined) changes.trip_details = editTripDetails(booking.trip_details, body.trip_details, booking.service_type)
+    const tripChanged = changes.trip_details !== undefined && changes.trip_details !== booking.trip_details
+    const tripRange = tripChanged || datesChanged ? dateRange ?? validateBookingDateRange(booking.start_date.slice(0, 10), booking.end_date.slice(0, 10)) : null
+    if (tripRange) {
+      const tripDetails = changes.trip_details === undefined ? booking.trip_details : changes.trip_details as string | null
+      const { legs } = readTripDetails(tripDetails)
+      if (legs.some(leg => leg.date && (leg.date < tripRange.startDate || leg.date > tripRange.endDate))) {
+        throw new AdminBookingMutationError('Trip leg dates must fall within the booking dates. Update the trip schedule before saving.', 400)
+      }
+    }
+    for (const field of ['daily_rate', 'total_cost'] as const) {
+      if (body[field] === undefined) continue
+      if (typeof body[field] !== 'number') throw new AdminBookingMutationError(`Invalid ${field}`, 400)
+      assertMoneyFits(body[field], field)
+      changes[field] = body[field]
+    }
+
+    const fields = Object.keys(changes).filter(field => changes[field] !== booking[field as keyof Row])
+    const warnings: string[] = []
+    const driverDates = tripRange ?? dateRange
+    if (booking.driver_id && driverDates && activeStatus(booking.status)) {
+      const driver = await transaction.queryOne<{ is_active: number }>('SELECT is_active FROM Driver WHERE id = ?', [booking.driver_id])
+      const overlap = await transaction.queryOne<{ public_id: string }>(
+        `SELECT public_id FROM Booking WHERE driver_id = ? AND id <> ? AND is_enquiry = 0
+         AND status IN ('pending', 'confirmed') AND LEFT(start_date, 10) <= ? AND LEFT(end_date, 10) >= ? LIMIT 1`,
+        [booking.driver_id, bookingId, driverDates.endDate, driverDates.startDate]
+      )
+      if (!driver?.is_active) warnings.push('The assigned driver is no longer active. Review the assignment.')
+      if (overlap) warnings.push(`The assigned driver also has booking ${overlap.public_id} during these dates. Review the assignment.`)
+    }
+    if (fields.length) {
+      await transaction.execute(`UPDATE Booking SET ${fields.map(field => `${field} = ?`).join(', ')}, updated_at = NOW(3) WHERE id = ?`,
+        [...fields.map(field => changes[field]), bookingId])
+      await transaction.execute('INSERT INTO BookingNote (id, booking_id, text, author, created_at) VALUES (?, ?, ?, ?, NOW(3))',
+        [newId(), bookingId, `Booking edited (${fields.filter(field => !field.startsWith('confirmation_invoice_')).map(field => field.replaceAll('_', ' ')).join(', ')}).`, actor])
+    }
+    return { warnings, sync: fields.length > 0 && !booking.is_enquiry && booking.status !== 'cancelled' && (vehicleId !== null || snapshot.vehicle_id !== null || fields.includes('invoice_on_confirmation')) }
+  })
+}
+
 export async function createAdminBooking(
   input: unknown,
   idempotency: IdempotencyInput
@@ -284,6 +445,7 @@ export async function createAdminBooking(
   const status = normaliseQuickAddStatus(body.status)
   const vehicleId = optionalId(body.vehicle_id, 'vehicle_id')
   const vendorId = optionalId(body.vendor_id, 'vendor_id')
+  const invoiceRequested = body.invoice_on_confirmation === true && isDirectHire({ service_type: serviceType, vendor_id: vendorId, is_enquiry: false })
   const contactName = optionalText(body.contact_name, 'contact_name', MAX_VARCHAR_LENGTH)
   const contactEmail = requiredContact(body.contact_email, 'contact_email')
   const contactPhone = requiredContact(body.contact_phone, 'contact_phone')
@@ -338,6 +500,10 @@ export async function createAdminBooking(
       if (overrideCents !== null) dailyRate = overrideCents
       const totalCost = dailyRate * dateRange.totalDays
       assertMoneyFits(totalCost, 'total cost')
+      const invoiceModeSetting = invoiceRequested && status === 'confirmed' ? await transaction.queryOne<{ value: string }>(
+        'SELECT value FROM Setting WHERE `key` = ?', [CONFIRMATION_INVOICE_SETTING]
+      ) : null
+      const invoiceMode = invoiceRequested && status === 'confirmed' ? confirmationInvoiceMode(invoiceModeSetting?.value) : null
 
       const id = newId()
       const publicId = await generatePublicId('VHB', transaction)
@@ -346,14 +512,14 @@ export async function createAdminBooking(
            id, public_id, vehicle_id, hire_type, service_type, status,
            start_date, end_date, total_days, daily_rate, total_cost, currency,
            contact_name, contact_email, contact_phone, trip_details,
-           is_enquiry, vendor_id, completed_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?,
+           is_enquiry, vendor_id, invoice_on_confirmation, confirmation_invoice_mode, completed_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?,
                    CASE WHEN ? = 'completed' THEN NOW() ELSE NULL END, NOW(), NOW())`,
         [
           id, publicId, resolvedVehicleId, hireType, serviceType, status,
           dateRange.startDate, dateRange.endDate, dateRange.totalDays,
           dailyRate, totalCost, currency, contactName, contactEmail, contactPhone,
-          tripDetails, vendorId, status,
+          tripDetails, vendorId, Number(invoiceRequested), invoiceMode, status,
         ]
       )
 
@@ -363,8 +529,9 @@ export async function createAdminBooking(
           public_id: publicId,
           sideEffects: {
             bookingId: id,
-            calendar: resolvedVehicleId ? 'sync' : 'none',
+            calendar: resolvedVehicleId || invoiceRequested ? 'sync' : 'none',
             sendConfirmation: status === 'confirmed',
+            ...(invoiceMode ? { prepareInvoice: true } : {}),
           },
         },
         statusCode: 200,
@@ -414,8 +581,14 @@ export async function updateAdminBookingStatus(
     if (activeStatus(status)) validateStoredContact(booking)
 
     const changed = booking.status !== status
+    const prepareInvoice = changed && status === 'confirmed' && Boolean(booking.invoice_on_confirmation)
+      && isDirectHire(booking) && !booking.confirmation_invoice_mode
     let resultBooking = booking
     if (changed) {
+      const invoiceModeSetting = prepareInvoice ? await transaction.queryOne<{ value: string }>(
+        'SELECT value FROM Setting WHERE `key` = ?', [CONFIRMATION_INVOICE_SETTING]
+      ) : null
+      const invoiceMode = prepareInvoice ? confirmationInvoiceMode(invoiceModeSetting?.value) : booking.confirmation_invoice_mode ?? null
       await transaction.execute(
         `UPDATE Booking
          SET status = ?,
@@ -423,9 +596,9 @@ export async function updateAdminBookingStatus(
                WHEN ? = 'completed' THEN COALESCE(completed_at, NOW())
                ELSE NULL
              END,
-             updated_at = NOW()
+             confirmation_invoice_mode = ?, updated_at = NOW(3)
          WHERE id = ?`,
-        [status, status, bookingId]
+        [status, status, invoiceMode, bookingId]
       )
       const refreshed = await transaction.queryOne<BookingMutationRow>(
         'SELECT * FROM Booking WHERE id = ? LIMIT 1',
@@ -441,6 +614,7 @@ export async function updateAdminBookingStatus(
         bookingId,
         calendar: changed ? (status === 'cancelled' ? 'delete' : 'sync') : 'none',
         sendConfirmation: changed && status === 'confirmed',
+        ...(prepareInvoice ? { prepareInvoice: true } : {}),
       },
     }
   })

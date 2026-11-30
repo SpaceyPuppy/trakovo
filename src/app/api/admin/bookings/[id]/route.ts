@@ -39,7 +39,7 @@ export async function PATCH(req: NextRequest, props: Context) {
     if (driver_id !== undefined) { setClauses.push('driver_id = ?'); values.push(driver_id || null) }
     values.push(params.id)
 
-    await execute(`UPDATE Booking SET ${setClauses.join(', ')} WHERE id = ?`, values)
+    await execute(`UPDATE Booking SET ${setClauses.join(', ')}, updated_at = NOW(3) WHERE id = ?`, values)
     const booking = await queryOne('SELECT * FROM Booking WHERE id = ? LIMIT 1', [params.id])
 
     syncBookingToCalendar(params.id).catch(err => console.error('[calendar]', err))

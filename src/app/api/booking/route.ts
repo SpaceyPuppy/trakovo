@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
       contact_name, contact_email, contact_phone,
       driver_name, driver_dob, driver_licence_number, driver_licence_expiry,
       licence_verification_deferred, agreement_accepted,
-      is_enquiry, trip_details,
+      is_enquiry, trip_details, invoice_on_confirmation,
     } = body
 
     if (!product_id || !start_date || !end_date || !contact_email || !contact_phone) {
@@ -96,9 +96,9 @@ export async function POST(req: NextRequest) {
            start_date, end_date, total_days, daily_rate, total_cost, currency,
            contact_name, contact_email, contact_phone,
            driver_name, driver_dob, driver_licence_number, driver_licence_expiry,
-           licence_verification_deferred, agreement_accepted, trip_details,
+           licence_verification_deferred, agreement_accepted, trip_details, invoice_on_confirmation,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
         [
           id, publicId, vehicle.id, resolvedHireType, status, isEnquiry ? 1 : 0,
           dateRange.startDate, dateRange.endDate, dateRange.totalDays, dailyRate, totalCost, vehicle.currency,
@@ -114,6 +114,7 @@ export async function POST(req: NextRequest) {
           resolvedHireType === 'dry-hire' && !isEnquiry && deferLicenceVerification ? 1 : 0,
           resolvedHireType === 'dry-hire' && !isEnquiry ? 1 : 0,
           trip_details ?? null,
+          !isEnquiry && invoice_on_confirmation === true ? 1 : 0,
         ]
       )
 

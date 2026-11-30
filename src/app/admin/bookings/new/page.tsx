@@ -52,6 +52,7 @@ export default function AdminNewBookingPage() {
   const [contactPhone, setContactPhone] = useState('')
   const [rateOverride, setRateOverride] = useState('')
   const [notes, setNotes] = useState('')
+  const [invoiceRequested, setInvoiceRequested] = useState(false)
 
   // Keep the key across a network retry, but use a new key if staff alter the
   // logical request before submitting again.
@@ -59,7 +60,7 @@ export default function AdminNewBookingPage() {
     idempotencyKey.current = null
   }, [
     serviceType, vehicleId, hireType, status, startDate, endDate, vendorId,
-    contactName, contactEmail, contactPhone, rateOverride, notes,
+    contactName, contactEmail, contactPhone, rateOverride, notes, invoiceRequested,
   ])
 
   useEffect(() => {
@@ -126,6 +127,7 @@ export default function AdminNewBookingPage() {
       if (serviceType === 'vehicle' && vehicleId) payload.vehicle_id = vehicleId
       if (rateOverride !== '') payload.daily_rate_override = parseFloat(rateOverride) || 0
       if (vendorId) payload.vendor_id = vendorId
+      if (!vendorId && serviceType === 'vehicle' && status !== 'completed' && invoiceRequested) payload.invoice_on_confirmation = true
 
       const res = await fetch('/api/admin/bookings', {
         method: 'POST',
@@ -274,6 +276,11 @@ export default function AdminNewBookingPage() {
               </div>
             )}
           </div>
+
+          {!vendorId && serviceType === 'vehicle' && status !== 'completed' && <label className="flex items-start gap-2 rounded-xl border border-border bg-white p-5 text-sm">
+            <input className="mt-0.5" type="checkbox" checked={invoiceRequested} onChange={event => setInvoiceRequested(event.target.checked)} />
+            Invoice on booking confirmation
+          </label>}
 
           {/* Notes */}
           <div className="bg-white border border-border rounded-xl p-5">

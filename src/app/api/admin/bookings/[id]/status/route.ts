@@ -1,6 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { after, NextRequest, NextResponse } from 'next/server'
 import { getAdminSession } from '@/lib/auth'
 import { BookingValidationError } from '@/lib/booking-availability'
+import { stageConfirmationInvoice } from '@/lib/billing/confirmation-invoicing'
 import {
   AdminBookingMutationError,
   runBookingMutationSideEffects,
@@ -25,7 +26,9 @@ export async function PATCH(req: NextRequest, props: Context) {
       ? (body as Record<string, unknown>).status
       : undefined
     const updated = await updateAdminBookingStatus(params.id, status)
-    void runBookingMutationSideEffects(updated.sideEffects)
+    const effects = updated.sideEffects
+    after(() => runBookingMutationSideEffects(effects))
+    if (effects.prepareInvoice) await stageConfirmationInvoice(effects.bookingId, session.username)
     return NextResponse.json(updated.booking)
   } catch (error: unknown) {
     if (error instanceof AdminBookingMutationError || error instanceof BookingValidationError) {

@@ -151,7 +151,7 @@ export default function InvoiceActions({ invoiceId, status, balanceDue, currency
       {status === 'void' && (
         <button type="button" onClick={deleteInvoice} disabled={loading} className={btnDanger}>Delete permanently</button>
       )}
-      <button type="button" onClick={() => window.print()} className={btn}>Print / Save PDF</button>
+      <a href={`/api/admin/invoices/${invoiceId}/document`} target="_blank" rel="noreferrer" className={btn}>Open PDF</a>
 
       {showDueDate && (
         <form onSubmit={saveDueDate} className="basis-full bg-white border border-border rounded-lg p-4 flex flex-wrap items-end gap-3 text-left shadow-sm">

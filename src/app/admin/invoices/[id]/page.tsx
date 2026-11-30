@@ -3,9 +3,11 @@ import { cache } from 'react'
 import { notFound } from 'next/navigation'
 import type { Metadata } from 'next'
 import { BillingError, getInvoice } from '@/lib/billing'
-import { getSetting } from '@/lib/settings'
+import { listInvoiceDeliveries } from '@/lib/billing/invoice-delivery'
+import { isConfirmationInvoiceDraft } from '@/lib/billing/ledger'
 import { formatCurrencyCents } from '@/lib/utils'
 import InvoiceActions from './InvoiceActions'
+import SendInvoice from './SendInvoice'
 
 export const revalidate = 0
 
@@ -115,27 +117,24 @@ const STATUS_STYLES: Record<string, string> = {
 export default async function InvoiceDetailPage(props: Props) {
   const params = await props.params;
   let result: Awaited<ReturnType<typeof getInvoice>>
-  let invoiceFooterTemplate: string | undefined
   try {
-    const loaded = await Promise.all([
-      loadInvoice(params.id),
-      getSetting('billing_invoice_footer'),
-    ])
-    result = loaded[0]
-    invoiceFooterTemplate = loaded[1]
+    result = await loadInvoice(params.id)
   } catch (error) {
     if (error instanceof BillingError && error.status === 404) notFound()
     throw error
   }
 
   const invoice = result.invoice as unknown as InvoiceDetail
+  const draftReview = invoice.status === 'draft' && await isConfirmationInvoiceDraft(invoice.id)
+  const canSend = draftReview || ['issued', 'part_paid', 'paid'].includes(invoice.status)
+  const sendHistory = canSend ? await listInvoiceDeliveries(invoice.id).catch(error => {
+    console.error('[invoice-delivery] Send history unavailable', error)
+    return []
+  }) : []
   const lines = result.lines as unknown as InvoiceLine[]
   const payments = result.payments as unknown as InvoicePayment[]
   const events = result.events as unknown as InvoiceEvent[]
   const displayIssueDate = invoice.issue_date ?? invoice.created_at.slice(0, 10)
-  const invoiceFooter = invoiceFooterTemplate
-    ?.replaceAll('{{invoice_number}}', invoice.public_id)
-    .trim()
 
   return (
     <div className="px-5 py-8 md:px-10 md:py-10 print:p-0">
@@ -152,6 +151,7 @@ export default async function InvoiceDetailPage(props: Props) {
         />
       </div>
 
+      {canSend && <SendInvoice invoiceId={invoice.id} initialHistory={sendHistory} draftReview={draftReview} />}
       <div className="bg-white border border-border rounded-xl overflow-hidden max-w-[900px] print:border-0 print:rounded-none print:overflow-visible print:max-w-none">
         <div className="bg-slate px-6 py-6 md:px-8 print:bg-white print:border-b print:border-border">
           <div className="flex items-start justify-between gap-4">
@@ -260,12 +260,6 @@ export default async function InvoiceDetailPage(props: Props) {
             </div>
           )}
 
-          {invoiceFooter && (
-            <div className="border-t border-border pt-5 break-inside-avoid">
-              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-4 mb-2">Payment details</p>
-              <p className="text-[13.5px] text-ink-2 leading-[1.65] whitespace-pre-wrap">{invoiceFooter}</p>
-            </div>
-          )}
 
           {payments.length > 0 && (
             <div className="print:hidden">
