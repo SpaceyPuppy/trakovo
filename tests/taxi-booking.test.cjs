@@ -99,6 +99,7 @@ test('admin taxi settings require authentication and validate the number before 
     '@/lib/auth': { getAdminSession: async () => authenticated ? { username: 'admin' } : null },
     '@/lib/settings': { getSettings: async () => ({}), upsertSettings: async entries => { saved = entries } },
     '@/lib/taxi-booking-config': configModule,
+    '@/lib/billing/confirmation-invoice-settings': loadSource('src/lib/billing/confirmation-invoice-settings.ts'),
   })
   const request = body => ({ json: async () => body })
   assert.equal((await PUT(request({ taxi_online_booking_enabled: '1' }))).status, 401)
@@ -106,8 +107,9 @@ test('admin taxi settings require authentication and validate the number before 
   assert.equal((await PUT(request({ taxi_booking_phone: 'not a phone' }))).status, 400)
   assert.equal((await PUT(request({ taxi_booking_phone: '' }))).status, 400)
   assert.equal((await PUT(request({ taxi_online_booking_enabled: 'yes' }))).status, 400)
+  assert.equal((await PUT(request({ booking_confirmation_invoice_mode: 'yes' }))).status, 400)
   assert.deepEqual(saved, [])
-  const updates = { taxi_booking_phone: '0488 838 442', taxi_online_booking_enabled: '0' }
+  const updates = { booking_confirmation_invoice_mode: 'review', taxi_booking_phone: '0488 838 442', taxi_online_booking_enabled: '0' }
   assert.equal((await PUT(request(updates))).status, 200)
   assert.deepEqual(Object.fromEntries(saved), updates)
 })
