@@ -2,7 +2,9 @@
 
 ## Current pending version: v1.21.0
 
-## v1.21.0 — unreleased
+## v1.21.0 — released 30 November 2026 (owner installation pending)
+
+[GitHub release](https://github.com/SpaceyPuppy/trakovo/releases/tag/v1.21.0) was published from merge commit `d10c186357d85408266679f78c6e5691814352ab` after both required PR checks passed. The release includes `trakovo-v1.21.0.zip` (4,867,561 bytes). Its SHA-256 is `e64900e4031e1a7829be1ebc6773df8d22d275435ae511a839e182964e2e854a`. This version requires the full cPanel package. The GitHub release includes the installation notes and SQL assets.
 
 - Admin booking details can be edited in place. Vehicle and date changes use the existing availability checks, preserve the booking reference and record an internal note.
 - Admin can open and email issued invoice PDFs through Microsoft 365. Settings → Templates includes the invoice PDF and email editors. Existing billing payment instructions are used until the invoice template is saved.
