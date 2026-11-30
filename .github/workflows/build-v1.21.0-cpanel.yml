@@ -1,0 +1,72 @@
+name: Build Trakovo v1.21.0 cPanel package
+on:
+  push:
+    branches: ['codex/v1.21.0-full-package-build']
+
+permissions:
+  contents: read
+
+jobs:
+  cpanel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      DB_HOST: '127.0.0.1'
+      DB_PORT: '9'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - name: Resolve the patched lockfile
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit
+          npm update typescript-eslint --package-lock-only --ignore-scripts --no-audit
+          node -e 'const l = require("./package-lock.json").packages; if (l["node_modules/next"].version !== "16.4.5") process.exit(1); for (const [p, d] of Object.entries(l)) if (p.endsWith("/typescript-estree")) console.log(p, d.version, d.dependencies.minimatch)'
+          printf 'TRAKOVO_LOCK_PATCH='
+          git diff --no-ext-diff --full-index -- package-lock.json | gzip -n | base64 -w0
+          printf '\n'
+          sha256sum package-lock.json
+      - run: npm ci
+      - run: npm audit --audit-level=moderate
+      - run: npm audit --omit=dev --audit-level=moderate
+      - run: node --test tests/taxi-booking.test.cjs tests/special-occasions.test.cjs tests/update-safety.test.cjs tests/portal-connections.test.cjs
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Package and verify cPanel archive
+        shell: pwsh
+        run: |
+          ./tests/cpanel-packaging.test.ps1
+          ./make-zip.ps1
+          if (-not (Test-Path -LiteralPath 'trakovo-v1.21.0.zip' -PathType Leaf)) { throw 'Full package is missing.' }
+          if (Test-Path -LiteralPath 'next-bundle-v1.21.0.zip') { throw 'Unexpected OTA package.' }
+          $sha = (Get-FileHash -Algorithm SHA256 'trakovo-v1.21.0.zip').Hash.ToLowerInvariant()
+          Write-Host "TRAKOVO_PACKAGE_SHA256=$sha"
+      - name: Inspect the package contents
+        run: |
+          python - <<'PY'
+          from zipfile import ZipFile
+          import json
+          with ZipFile('trakovo-v1.21.0.zip') as archive:
+              assert archive.testzip() is None
+              names = set(archive.namelist())
+              assert {'.next/BUILD_ID', 'package.json', 'package-lock.json', 'app.js', 'PENDING-DEPLOY.md',
+                      'database/migrations/0006-invoice-documents-and-delivery.sql',
+                      'database/migrations/0007-confirmation-invoice.sql'} <= names
+              manifest = json.loads(archive.read('package.json'))
+              lockfile = json.loads(archive.read('package-lock.json'))
+              assert manifest['version'] == '1.21.0'
+              assert manifest['deployment']['requires_full_install'] is True
+              assert lockfile['packages']['node_modules/next']['version'] == '16.4.5'
+              assert not any(name.startswith(('node_modules/', '.next/standalone/', '.next/cache/', '.next/dev/')) for name in names)
+              assert not any('\\' in name for name in names)
+              print(f'Checked {len(names)} full-package entries.')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trakovo-v1.21.0-cpanel-full-install
+          path: trakovo-v1.21.0.zip
+          if-no-files-found: error
+          retention-days: 90

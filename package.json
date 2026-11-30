@@ -7,8 +7,7 @@
     "node": ">=24.22.1 <25"
   },
   "deployment": {
-    "requires_full_install": false,
-    "minimum_ota_version": "1.19.0",
+    "requires_full_install": true,
     "required_sql": [
       "database/migrations/0003-v1.20.0-enquiry-only-vehicles.sql",
       "database/migrations/0005-v1.20.0-category-engine-repair.sql",
@@ -34,7 +33,7 @@
     "js-cookie": "^3.0.8",
     "mapbox-gl": "^3.20.0",
     "mysql2": "^3.24.6",
-    "next": "^16.4.3",
+    "next": "16.4.5",
     "nodemailer": "^10.2.1",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
@@ -53,7 +52,7 @@
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10",
     "eslint": "9.39.5",
-    "eslint-config-next": "^16.4.3",
+    "eslint-config-next": "16.4.5",
     "postcss": "^8",
     "tailwindcss": "^3.4.4",
     "typescript": "^5"
